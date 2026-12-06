@@ -13,12 +13,24 @@
 import argparse
 import hashlib
 import json
+import shutil
 import subprocess
 import tempfile
 import urllib.request
 from pathlib import Path
 
-GIT = r"D:\tools\git\cmd\git.exe"
+#: git 可执行文件：优先用 PATH 上的；不在 PATH 时依次尝试常见安装路径。
+#: 此前硬编码为 D:\tools\git\cmd\git.exe —— 换台机器所有检查都跑不了。
+_GIT_FALLBACKS = (
+    Path(r"D:\tools\git\cmd\git.exe"),
+    Path("/usr/bin/git"),
+    Path("/usr/local/bin/git"),
+)
+GIT = shutil.which("git") or next(
+    (str(p) for p in _GIT_FALLBACKS if p.is_file()),
+    "git",
+)
+
 
 
 def run(cmd, cwd=None):
