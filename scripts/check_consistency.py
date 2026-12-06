@@ -5,7 +5,7 @@
         --github yin-kang83/cn-us-ai-compare --zenodo-id 24353870
 
 检查项:
-1. 本地 main 与 Gitee main 的 commit（fetch 后比较）与 tree hash；
+1. 本地 HEAD 与 Gitee main 的 commit（克隆后比较）与 tree hash；
 2. GitHub main 的 tree hash 与本地一致（内容一致，历史可不同）；
 3. Zenodo 记录版本号与发布包 sha256 是否与本地 tag 归档一致；
 4. 输出 PASS/FAIL 表。
@@ -37,25 +37,70 @@ def github_get(url: str, token: str):
 
 
 def zenodo_get(url: str, token: str):
-    req = urllib.request.Request(url, headers={
-        "Authorization": f"Bearer {token}",
+    headers = {
         "Accept": "application/json",
         "User-Agent": "cn-us-ai-compare-consistency",
-    })
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.loads(r.read().decode())
 
 
+class TokenNotConfigured(RuntimeError):
+    """令牌未配置或读不到；错误信息自带配置方法。"""
+
+
+def _token_from_file(path: Path) -> str:
+    """从指定文件读 token；读不到时抛带说明的错误，不抛裸异常。"""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError as e:
+        raise TokenNotConfigured(
+            f"Zenodo token 文件不存在：{path}"
+            "（用环境变量 ZENODO_TOKEN_FILE 指定路径，或直接设 ZENODO_TOKEN）") from e
+    except UnicodeDecodeError as e:
+        raise TokenNotConfigured(f"Zenodo token 文件不是 UTF-8 文本：{path}") from e
+    except OSError as e:
+        raise TokenNotConfigured(f"Zenodo token 文件读不了：{path}（{e}）") from e
+    token = text.strip()
+    if not token:
+        raise TokenNotConfigured(f"Zenodo token 文件是空的：{path}")
+    return token
+
+
 def zenodo_token() -> str:
-    """从环境变量或本机密钥文件读取 Zenodo token（不打印）。"""
+    """读取 Zenodo token（不打印）。
+
+    配置方式（按优先级）：
+      1. 环境变量 ZENODO_TOKEN：直接放 token；
+      2. 环境变量 ZENODO_TOKEN_FILE：放 token 的文件路径（路径由使用者自己定）。
+
+    不再内置任何特定机器的绝对路径。都没配时返回空串（Zenodo 公开记录可匿名读）；
+    配了却读不到时抛 TokenNotConfigured，并说明该怎么配。
+    """
     import os
     tok = os.environ.get("ZENODO_TOKEN", "").strip()
     if tok:
         return tok
-    for p in [Path(r"E:\_keys\Zenodo-KEY.txt")]:
-        if p.exists():
-            return p.read_text(encoding="utf-8").strip()
+    raw = os.environ.get("ZENODO_TOKEN_FILE", "").strip()
+    if raw:
+        return _token_from_file(Path(raw).expanduser())
     return ""
+
+
+def gitee_commit_verdict(local_commit: str, gitee_commit: str) -> str:
+    """Gitee main 与本地 HEAD 的 commit 比较结论。
+
+    这里真的做比较：一致给 MATCH，不一致给 DIFF 并带上本地 commit。
+    此前这一行的结论被写死成 OK，等于谎报「三处一致」——承诺的 commit 比较从未执行。
+    """
+    if not gitee_commit:
+        return "未校验：无法访问 Gitee"
+    if gitee_commit == local_commit:
+        return "MATCH"
+    return f"DIFF (本地 {local_commit[:12]})"
 
 
 def github_token() -> str:
@@ -98,10 +143,13 @@ def main() -> int:
         if rc == 0:
             _, g_main, _ = run([GIT, "rev-parse", "HEAD"], cwd=td)
             _, g_tree, _ = run([GIT, "rev-parse", "HEAD^{tree}"], cwd=td)
-            results.append(("Gitee main", g_main[:12], "OK"))
+            # 真的比 commit：本地 HEAD 与 Gitee main 不一致就如实报差异
+            results.append(("Gitee main", g_main[:12],
+                            gitee_commit_verdict(local_main, g_main)))
             results.append(("Gitee tree", g_tree[:12], "MATCH" if g_tree == local_tree else "DIFF"))
         else:
-            results.append(("Gitee main", "N/A", f"FAIL {err[:60]}"))
+            results.append(("Gitee main", "N/A", f"未校验：无法访问 Gitee（{err[:60]}）"))
+            results.append(("Gitee tree", "N/A", "未校验：无法访问 Gitee"))
             g_tree = ""
 
     # GitHub（API：ref → commit → tree 比较内容）
@@ -116,8 +164,8 @@ def main() -> int:
         results.append(("GitHub tree", "N/A", f"FAIL {str(e)[:60]}"))
 
     # Zenodo
-    z_tok = zenodo_token()
     try:
+        z_tok = zenodo_token()
         rec = zenodo_get(f"https://zenodo.org/api/records/{args.zenodo_id}", z_tok)
         ver = rec.get("metadata", {}).get("version", "")
         doi = rec.get("doi", "")
@@ -141,6 +189,8 @@ def main() -> int:
                             "MATCH" if pub_hash == local_hash else f"DIFF (本地 {local_hash[:16]}…)"))
         else:
             results.append(("Zenodo 文件", "N/A", "FAIL 无本地发布包"))
+    except TokenNotConfigured as e:
+        results.append(("Zenodo", "N/A", f"FAIL {e}"))
     except Exception as e:  # noqa: BLE001
         results.append(("Zenodo", "N/A", f"FAIL {str(e)[:60]}"))
 
