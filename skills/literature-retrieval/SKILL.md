@@ -53,7 +53,9 @@
 ## 七、命令速查
 
 ```powershell
-$py = "C:\Users\Administrator\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe"
+# 用当前环境里的 python（PATH 上即可，需 Python 3.10+）；
+# 要指定别的解释器，就把 $py 换成自己机器上的路径
+$py = "python"
 # 1) 关键词扩展 → query_plan.json
 & $py skills/literature-retrieval/scripts/build_query_plan.py --concept "大语言模型 合规" -o query_plan.json
 # 2) OpenAlex 检索
